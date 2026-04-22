@@ -1,0 +1,196 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny all access unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper: check superAdmin via custom claim (set by scripts/set-custom-claims.js)
+    function isSuperAdmin() {
+      return request.auth != null && request.auth.token.superAdmin == true;
+    }
+
+    // System config: user limit (userCount).
+    // Read is intentionally unauthenticated so the register page can check capacity before signup.
+    // Any authenticated user may increment or decrement userCount by exactly 1 (on register/delete).
+    match /system/config {
+      allow read: if true;
+      allow create, update: if isSuperAdmin();
+      allow update: if request.auth != null &&
+        request.resource.data.keys().hasOnly(['userCount']) &&
+        request.resource.data.userCount == resource.data.userCount - 1;
+      allow update: if request.auth != null &&
+        request.resource.data.keys().hasOnly(['userCount']) &&
+        request.resource.data.userCount == resource.data.userCount + 1;
+      allow delete: if false;
+    }
+
+    // Rules for 'users' collection
+    match /users/{userId} {
+      allow get: if request.auth != null && request.auth.uid == userId;
+      allow list: if isSuperAdmin();
+      allow create: if request.auth != null 
+                      && request.auth.uid == userId 
+                      && request.resource.data.uid == request.auth.uid
+                      && (!exists(/databases/$(database)/documents/system/config)
+                          || get(/databases/$(database)/documents/system/config).data.userCount < 8);
+      allow update: if request.auth != null 
+                      && request.auth.uid == userId
+                      && request.resource.data.uid == request.auth.uid;
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Admin memos: superAdmin-only internal communications (not tenant-scoped)
+    match /adminMemos/{memoId} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // Roles collection (readable by owner; superAdmin can create/update via admin panel)
+    match /userRoles/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if isSuperAdmin();
+      allow delete: if request.auth != null && request.auth.uid == uid;
+      allow list: if isSuperAdmin();
+    }
+
+    // Legacy; data migrated to tenants/{userId}/clients. Deny all.
+    match /clients/{clientId} {
+      allow read, write: if false;
+    }
+
+    // Rules for 'tenants' collection
+    match /tenants/{tenantId} {
+      allow read: if request.auth != null && 
+        (tenantId == request.auth.uid ||
+         (resource.data != null && resource.data.ownerId == request.auth.uid) || 
+         isSuperAdmin());
+      allow create: if request.auth != null && 
+        request.resource.data.ownerId == request.auth.uid &&
+        tenantId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.ownerId == request.auth.uid;
+      allow list: if isSuperAdmin();
+    }
+
+    // Active timer (one doc per user for cross-device sync)
+    match /tenants/{tenantId}/activeTimers/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Client portal: tenant owner manages viewers; viewers can read own doc
+    match /clientPortal/{clientId}/users/{clientUid} {
+      allow read: if request.auth != null && (
+        request.auth.uid == clientUid ||
+        resource.data.ownerId == request.auth.uid
+      );
+      allow create: if request.auth != null && request.resource.data.ownerId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.ownerId == request.auth.uid;
+      // Restrict list to superAdmins only; individual reads are scoped above
+      allow list: if isSuperAdmin();
+    }
+
+    // Tenant-scoped 'clients' collection
+    match /tenants/{tenantId}/clients/{clientId} {
+      allow list: if request.auth != null && (tenantId == request.auth.uid || isSuperAdmin());
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (
+        resource.data.userId == request.auth.uid || 
+        isSuperAdmin() ||
+        (exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         (tenantId + ':' + clientId) in get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf)
+      );
+    }
+
+    // Tenant-scoped 'projects' collection
+    match /tenants/{tenantId}/projects/{projectId} {
+      allow list: if request.auth != null && (
+        tenantId == request.auth.uid ||
+        (exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf.size() > 0)
+      );
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (
+        resource.data.userId == request.auth.uid || 
+        isSuperAdmin() ||
+        (resource.data.clientId != null && 
+         exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         (tenantId + ':' + resource.data.clientId) in get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf)
+      );
+    }
+
+    // Tenant-scoped 'timesheets' collection
+    match /tenants/{tenantId}/timesheets/{timesheetId} {
+      allow list: if request.auth != null && (
+        tenantId == request.auth.uid ||
+        (exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf.size() > 0)
+      );
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (
+        resource.data.userId == request.auth.uid || 
+        isSuperAdmin() ||
+        (resource.data.clientId != null && 
+         exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         (tenantId + ':' + resource.data.clientId) in get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf)
+      );
+    }
+
+    // Tenant-scoped 'expenses' collection
+    match /tenants/{tenantId}/expenses/{expenseId} {
+      allow list: if request.auth != null && tenantId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (
+        resource.data.userId == request.auth.uid || 
+        isSuperAdmin() ||
+        (resource.data.clientId != null && 
+         exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         (tenantId + ':' + resource.data.clientId) in get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf)
+      );
+    }
+
+    // Tenant-scoped 'invoices' collection
+    match /tenants/{tenantId}/invoices/{invoiceId} {
+      allow list: if request.auth != null && tenantId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if request.auth != null && (
+        resource.data.userId == request.auth.uid || 
+        isSuperAdmin() ||
+        (resource.data.clientId != null && 
+         exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+         (tenantId + ':' + resource.data.clientId) in get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.clientViewerOf)
+      );
+    }
+
+    // Feedback: tenant owner can create and read their own; superAdmin can manage all
+    match /tenants/{tenantId}/feedback/{feedbackId} {
+      allow create: if request.auth != null && tenantId == request.auth.uid;
+      allow read: if request.auth != null && tenantId == request.auth.uid;
+      allow update, delete: if request.auth != null && tenantId == request.auth.uid;
+      allow read, update, delete: if isSuperAdmin();
+    }
+
+    // Legacy sealed collections
+    match /projects/{projectId} {
+      allow read, write: if false;
+    }
+    match /invoices/{invoiceId} {
+      allow read, write: if false;
+    }
+    match /expenses/{expenseId} {
+      allow read, write: if false;
+    }
+    match /timesheets/{timesheetId} {
+      allow read, write: if false;
+    }
+    match /documents/{documentId} {
+      allow read, write: if false;
+    }
+  }
+}

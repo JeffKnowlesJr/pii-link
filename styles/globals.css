@@ -1,0 +1,3 @@
+/* Global styles — keep minimal. MUI CssBaseline handles resets, normalisation,
+   font stack, box-sizing, and background colour. Add only truly global rules here
+   that cannot live in a component's sx prop or the MUI theme. */

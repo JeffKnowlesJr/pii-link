@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    // Multi-tenant structure: tenants/{tenantId}/{userId}/{fileType}/{entityId}/{filename}
+    match /tenants/{tenantId}/{userId}/{fileType}/{allPaths=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId && request.auth.uid == tenantId;
+    }
+    
+    // Legacy single-tenant structure: {userId}/{fileType}/{allPaths=**} (for backward compatibility)
+    match /{userId}/{fileType}/{allPaths=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    // Deny all other access by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+} 

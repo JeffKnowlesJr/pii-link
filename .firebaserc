@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "default": "YOUR_PROJECT_ID"
+  },
+  "targets": {
+    "YOUR_PROJECT_ID": {
+      "hosting": {
+        "beta": ["YOUR_PROJECT_ID"],
+        "dev": ["YOUR_DEV_SITE_ID"]
+      }
+    }
+  }
+}
